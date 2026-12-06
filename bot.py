@@ -7,7 +7,7 @@ Modes:
   python3 bot.py --dry-run        print the message, don't send or save state
   python3 bot.py --test           send to TG_TEST_CHAT_ID, don't save state
   python3 bot.py --fake           use sample data without an API call
-  python3 bot.py --daemon         send every week at the arranged time
+  python3 bot.py --daemon         poll /trackstats and send weekly stats
 """
 import argparse
 import html
@@ -180,6 +180,74 @@ def fetch_tracks(limit: int, fake: bool) -> list[dict]:
     return listenbrainz_recordings(need("LISTENBRAINZ_USER"), limit)
 
 
+def handle_telegram_update(update: dict, limit: int, token: str) -> None:
+    message = update.get("message") or update.get("channel_post")
+    if not isinstance(message, dict):
+        return
+    text = message.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return
+    command = text.strip().split(maxsplit=1)[0].split("@", 1)[0].casefold()
+    if command != "/trackstats":
+        return
+
+    chat = message.get("chat")
+    if not isinstance(chat, dict) or chat.get("id") is None:
+        raise RuntimeError("Telegram /trackstats update has no chat ID")
+    chat_id = str(chat["id"])
+
+    try:
+        tracks = fetch_tracks(limit, fake=False)
+    except (requests.RequestException, RuntimeError) as exc:
+        log(f"Could not fetch ListenBrainz stats for /trackstats: {exc}")
+        send(token, chat_id, "Couldn't load ListenBrainz stats right now. Please try again later.")
+        return
+
+    if not tracks:
+        response = "<b>No ListenBrainz listening activity found for this week.</b>"
+    else:
+        state_file = DATA_DIR / "last_week.json"
+        previous = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
+        response, _ = build_message(tracks, previous)
+    send(token, chat_id, response)
+    log("Replied to /trackstats.")
+
+
+def poll_telegram_updates(token: str, limit: int, offset_file: Path) -> None:
+    offset = int(offset_file.read_text(encoding="utf-8")) if offset_file.exists() else None
+    params = {
+        "timeout": 20,
+        "allowed_updates": json.dumps(["message", "channel_post"]),
+    }
+    if offset is not None:
+        params["offset"] = offset
+
+    response = requests.get(
+        f"https://api.telegram.org/bot{token}/getUpdates",
+        params=params,
+        timeout=30,
+    )
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        description = data.get("description") if isinstance(data, dict) else "invalid response"
+        raise RuntimeError(f"Telegram getUpdates failed: {description}")
+    updates = data.get("result")
+    if not isinstance(updates, list):
+        raise RuntimeError("Telegram getUpdates returned an invalid update list")
+
+    for update in updates:
+        update_id = update.get("update_id") if isinstance(update, dict) else None
+        if not isinstance(update_id, int):
+            log("Skipping Telegram update without a valid update_id.")
+            continue
+        try:
+            handle_telegram_update(update, limit, token)
+        except (requests.RequestException, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            log(f"Could not process Telegram update {update_id}: {exc}")
+        offset_file.write_text(str(update_id + 1), encoding="utf-8")
+
+
 def run_job(limit: int, fake: bool, mode: str) -> bool:
     """mode: Returns True if the message was sent (or printed). dry | test | real."""
     state_file = DATA_DIR / "last_week.json"
@@ -219,9 +287,18 @@ def daemon(limit: int) -> None:
     hour = int(os.environ.get("SCHEDULE_HOUR", "10"))
     minute = int(os.environ.get("SCHEDULE_MINUTE", "0"))
     last_run_file = DATA_DIR / "last_run.txt"
+    update_offset_file = DATA_DIR / "telegram_update_offset.txt"
+    token = need("TG_BOT_TOKEN")
     log(f"Daemon active: day {weekday} at {hour:02d}:{minute:02d} ({tz.key}).")
+    log("Telegram /trackstats polling enabled.")
 
     while True:
+        try:
+            poll_telegram_updates(token, limit, update_offset_file)
+        except (requests.RequestException, RuntimeError, ValueError, OSError) as exc:
+            log(f"Telegram update polling failed: {exc}")
+            time.sleep(10)
+
         now = datetime.now(tz)
         slot = previous_slot(now, weekday, hour, minute)
         last_run = (datetime.fromisoformat(last_run_file.read_text().strip())
@@ -241,7 +318,6 @@ def daemon(limit: int) -> None:
             else:
                 last_run_file.write_text(datetime.now(tz).isoformat())
                 log("Sending abandoned for this week.")
-        time.sleep(60)
 
 
 def main() -> None:

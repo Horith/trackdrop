@@ -119,5 +119,74 @@ class ListenBrainzTests(unittest.TestCase):
         self.assertEqual(current, {"Artist & Co - A <Song>": 1})
 
 
+class TelegramCommandTests(unittest.TestCase):
+    @patch.dict(os.environ, {"LISTENBRAINZ_USER": "user"}, clear=False)
+    @patch("bot.fetch_tracks")
+    @patch("bot.send")
+    def test_trackstats_channel_command_replies_without_saving_history(self, send, fetch_tracks):
+        fetch_tracks.return_value = [{
+            "name": "A Song",
+            "playcount": "4",
+            "artist": {"name": "An Artist"},
+            "url": "https://musicbrainz.org/recording/1234",
+        }]
+        update = {
+            "channel_post": {
+                "text": "/trackstats@TrackdropBot",
+                "chat": {"id": -100123},
+            }
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(bot, "DATA_DIR", Path(temp_dir)):
+                bot.handle_telegram_update(update, limit=5, token="token")
+
+            self.assertFalse((Path(temp_dir) / "last_week.json").exists())
+
+        fetch_tracks.assert_called_once_with(5, fake=False)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[:2], ("token", "-100123"))
+        self.assertIn("A Song", send.call_args.args[2])
+
+    @patch("bot.send")
+    def test_trackstats_without_weekly_listens_replies_with_empty_notice(self, send):
+        update = {
+            "message": {
+                "text": "/trackstats",
+                "chat": {"id": 123},
+            }
+        }
+
+        with patch("bot.fetch_tracks", return_value=[]):
+            bot.handle_telegram_update(update, limit=5, token="token")
+
+        send.assert_called_once_with(
+            "token",
+            "123",
+            "<b>No ListenBrainz listening activity found for this week.</b>",
+        )
+
+    @patch("bot.requests.get")
+    def test_poll_saves_offset_after_ignoring_non_command_updates(self, get):
+        response = Mock()
+        response.json.return_value = {
+            "ok": True,
+            "result": [{"update_id": 42, "message": {"text": "hello"}}],
+        }
+        get.return_value = response
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            offset_file = Path(temp_dir) / "telegram_update_offset.txt"
+            bot.poll_telegram_updates("token", limit=5, offset_file=offset_file)
+
+            self.assertEqual(offset_file.read_text(encoding="utf-8"), "43")
+
+        get.assert_called_once_with(
+            "https://api.telegram.org/bottoken/getUpdates",
+            params={"timeout": 20, "allowed_updates": '["message", "channel_post"]'},
+            timeout=30,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
