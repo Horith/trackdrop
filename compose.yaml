@@ -1,8 +1,9 @@
 services:
-  lastfm-weekly:
-    build: .
-    image: lastfm-weekly:latest
-    container_name: lastfm-weekly
+  listenbrainz-weekly:
+    build:
+      context: https://github.com/Horith/trackdrop.git#main
+    image: listenbrainz-weekly:latest
+    container_name: listenbrainz-weekly
     restart: unless-stopped
     user: "1000:1000"
     environment:
@@ -11,11 +12,10 @@ services:
       SCHEDULE_WEEKDAY: "6"   # 0=lunedi ... 6=domenica
       SCHEDULE_HOUR: "10"
       SCHEDULE_MINUTE: "0"
-      LASTFM_API_KEY: ${LASTFM_API_KEY}
-      LASTFM_USER: ${LASTFM_USER}
+      LISTENBRAINZ_USER: ${LISTENBRAINZ_USER:?Set LISTENBRAINZ_USER in .env}
       TG_BOT_TOKEN: ${TG_BOT_TOKEN}
       TG_CHAT_ID: ${TG_CHAT_ID}
       TG_TEST_CHAT_ID: ${TG_TEST_CHAT_ID:-}
     volumes:
-      - /srv/appdata/lastfm-weekly/data:/data
+      - /srv/appdata/listenbrainz-weekly/data:/data
       - /etc/localtime:/etc/localtime:ro

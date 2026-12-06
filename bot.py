@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """
-Last.fm weekly top tracks sent to Telegram.
+ListenBrainz weekly top tracks sent to Telegram.
 
 Modes:
-  python3 bot.py                  send to the group (TG_CHAT_ID), save state python3 bot.py --dry-run        print the message in the terminal, don't send or save python3 bot.py --test           send to TG_TEST_CHAT_ID, don't save state python3 bot.py --fake           use fake data (no Last.fm API call), beneficial with --dry-run or --test python3 bot.py --daemon         keep running and send every week at the arranged time (for Docker)
+  python3 bot.py                  send to the group (TG_CHAT_ID), save state
+  python3 bot.py --dry-run        print the message, don't send or save state
+  python3 bot.py --test           send to TG_TEST_CHAT_ID, don't save state
+  python3 bot.py --fake           use sample data without an API call
+  python3 bot.py --daemon         send every week at the arranged time
 """
 import argparse
 import html
@@ -20,7 +24,8 @@ import requests
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR  # overridden in main() by DATA_DIR (Docker volume)
-LASTFM_URL = "https://ws.audioscrobbler.com/2.0/"
+LISTENBRAINZ_URL = "https://api.listenbrainz.org/1"
+USER_AGENT = "Trackdrop/1.0 (https://github.com/Horith/trackdrop)"
 
 
 def load_env(path: Path) -> None:
@@ -42,18 +47,46 @@ def need(name: str) -> str:
     return value
 
 
-def lastfm(method: str, user: str, api_key: str, **params) -> dict:
+def listenbrainz_recordings(user: str, limit: int) -> list[dict]:
     r = requests.get(
-        LASTFM_URL,
-        params={"method": method, "user": user, "api_key": api_key,
-                "format": "json", **params},
+        f"{LISTENBRAINZ_URL}/stats/user/{quote(user, safe='')}/recordings",
+        params={"range": "week", "count": limit},
+        headers={"User-Agent": USER_AGENT},
         timeout=15,
     )
+    if r.status_code == 204:
+        return []
     r.raise_for_status()
     data = r.json()
-    if "error" in data:
-        raise RuntimeError(f"Last.fm: {data.get('message')}")
-    return data
+    payload = data.get("payload") if isinstance(data, dict) else None
+    recordings = payload.get("recordings") if isinstance(payload, dict) else None
+    if not isinstance(recordings, list):
+        raise RuntimeError("ListenBrainz returned an unexpected top-recordings response")
+
+    tracks = []
+    for recording in recordings:
+        try:
+            title = recording["track_name"]
+            artist = recording["artist_name"]
+            plays = int(recording["listen_count"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError("ListenBrainz returned an invalid recording") from exc
+        if not isinstance(title, str) or not title or not isinstance(artist, str) or not artist:
+            raise RuntimeError("ListenBrainz returned a recording without a title or artist")
+
+        recording_mbid = recording.get("recording_mbid")
+        if recording_mbid:
+            url = f"https://musicbrainz.org/recording/{quote(recording_mbid, safe='')}"
+        else:
+            query = quote(f"{artist} {title}", safe="")
+            url = f"https://musicbrainz.org/search?query={query}&type=recording"
+        tracks.append({
+            "name": title,
+            "playcount": str(plays),
+            "artist": {"name": artist},
+            "url": url,
+        })
+    return tracks
 
 
 def fake_tracks(limit: int) -> list[dict]:
@@ -72,7 +105,7 @@ def fake_tracks(limit: int) -> list[dict]:
     ]
     return [
         {"name": t, "playcount": str(p), "artist": {"name": a},
-         "url": f"https://www.last.fm/music/{quote(a)}/_/{quote(t)}"}
+         "url": f"https://musicbrainz.org/search?query={quote(a + ' ' + t, safe='')}&type=recording"}
         for a, t, p in sample[:limit]
     ]
 
@@ -107,7 +140,7 @@ def build_message(tracks: list[dict], prev: dict) -> tuple[str, dict]:
 
         q = quote(f"{artist} {title}", safe="")
         links = (
-            f'<a href="{html.escape(t["url"], quote=True)}">Last.fm</a> · '
+            f'<a href="{html.escape(t["url"], quote=True)}">MusicBrainz</a> · '
             f'<a href="https://open.spotify.com/search/{q}">Spotify</a> · '
             f'<a href="https://www.youtube.com/results?search_query={q}">YouTube</a>'
         )
@@ -121,7 +154,7 @@ def build_message(tracks: list[dict], prev: dict) -> tuple[str, dict]:
     top_artist = tracks[0]["artist"]["name"]
     lines.append(
         f"The most played track is by <i>{html.escape(top_artist)}</i>, "
-        f"{max_plays} plays in seven days."
+        f"{max_plays} plays this week."
     )
     return "\n".join(lines), current
 
@@ -144,9 +177,7 @@ def log(msg: str) -> None:
 def fetch_tracks(limit: int, fake: bool) -> list[dict]:
     if fake:
         return fake_tracks(limit)
-    data = lastfm("user.getTopTracks", need("LASTFM_USER"), need("LASTFM_API_KEY"),
-                  period="7day", limit=limit)
-    return data["toptracks"]["track"]
+    return listenbrainz_recordings(need("LISTENBRAINZ_USER"), limit)
 
 
 def run_job(limit: int, fake: bool, mode: str) -> bool:
@@ -218,7 +249,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="print only, do not send")
     ap.add_argument("--test", action="store_true", help="send to TG_TEST_CHAT_ID, do not save state")
-    ap.add_argument("--fake", action="store_true", help="use fake data, no Last.fm API call")
+    ap.add_argument("--fake", action="store_true", help="use fake data, no ListenBrainz API call")
     ap.add_argument("--daemon", action="store_true", help="integrated scheduler, for Docker")
     ap.add_argument("--limit", type=int, default=int(os.environ.get("LIMIT", "5")),
                     help="number of tracks (default: 5)")

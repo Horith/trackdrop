@@ -1,2 +1,65 @@
-# trackdrop
-A Telegram bot that drops the most listened tracks of the week from last.fm
+# Trackdrop
+
+A Telegram bot that posts your weekly top tracks from ListenBrainz.
+
+Trackdrop reads public top-recording statistics from the ListenBrainz API. It does not need a Last.fm API key or a ListenBrainz user token. Your ListenBrainz account must have listens and its weekly statistics must be available.
+
+## Configure
+
+Clone the repository and copy the environment template:
+
+```sh
+git clone https://github.com/Horith/trackdrop.git
+cd trackdrop
+cp .env.example .env
+```
+
+Edit `.env` with your own values:
+
+```dotenv
+LISTENBRAINZ_USER=your-listenbrainz-username
+TG_BOT_TOKEN=your-telegram-bot-token
+TG_CHAT_ID=your-telegram-chat-id
+TG_TEST_CHAT_ID=your-optional-test-chat-id
+```
+
+`LISTENBRAINZ_USER` is the username shown on your ListenBrainz profile. No music-service API key or token is needed.
+
+## Run with Docker Compose
+
+Compose builds the image directly from the repository's `main` branch, and the Dockerfile installs Python dependencies during the build. The Compose file and `.env` still need to be on the server. Start or update the bot with:
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+By default, the bot sends the top 5 tracks every Sunday at 10:00 in `Europe/Rome`. Set `LIMIT`, `TZ`, `SCHEDULE_WEEKDAY` (0=Monday through 6=Sunday), `SCHEDULE_HOUR`, and `SCHEDULE_MINUTE` in `compose.yaml` to change those defaults.
+
+The bot stores ranking history in `last_week.json` and scheduler state in `last_run.txt` under `/data`. When updating an existing Compose deployment, first stop and remove its old containers, then copy either or both state files into `/srv/appdata/listenbrainz-weekly/data` to preserve rank movements and avoid a duplicate scheduled send:
+
+```sh
+git pull
+docker compose down --remove-orphans
+mkdir -p /srv/appdata/listenbrainz-weekly/data
+cp /srv/appdata/lastfm-weekly/data/last_week.json /srv/appdata/listenbrainz-weekly/data/  # optional
+cp /srv/appdata/lastfm-weekly/data/last_run.txt /srv/appdata/listenbrainz-weekly/data/    # optional
+docker compose up -d --build
+```
+
+## Run locally
+
+Install dependencies and configure the same variables in your shell or a `.env` file:
+
+```sh
+python3 -m pip install -r requirements.txt
+python3 bot.py --dry-run
+```
+
+Other useful options:
+
+```sh
+python3 bot.py --test       # send to TG_TEST_CHAT_ID without saving ranking history
+python3 bot.py --fake --dry-run  # preview using sample tracks without an API request
+python3 bot.py --daemon     # run the weekly scheduler
+```
