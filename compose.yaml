@@ -3,6 +3,7 @@ services:
     build:
       context: https://github.com/Horith/trackdrop.git#main
     image: listenbrainz-weekly:latest
+    pull_policy: build
     container_name: listenbrainz-weekly
     restart: unless-stopped
     user: "1000:1000"

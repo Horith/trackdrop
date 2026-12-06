@@ -27,7 +27,7 @@ TG_TEST_CHAT_ID=your-optional-test-chat-id
 
 ## Run with Docker Compose
 
-Compose builds the image directly from the repository's `main` branch, and the Dockerfile installs Python dependencies during the build. The Compose file and `.env` still need to be on the server. Start or update the bot with:
+Compose builds the image directly from the repository's `main` branch, and the Dockerfile installs Python dependencies during the build. Its `pull_policy: build` tells Compose to skip registry pulls for this buildable service, so deployment tools can proceed to their build/start stages without trying to pull a nonexistent image. The Compose file and `.env` still need to be on the server. Start or update the bot with:
 
 ```sh
 git pull
