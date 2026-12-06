@@ -36,7 +36,7 @@ docker compose up -d --build
 
 Each time the daemon starts, it posts a short online notice to `TG_CHAT_ID`. While running, it responds to `/trackstats` with the latest 10 ListenBrainz listens, including track and artist links, duration, local listen time, and a YouTube Music search link. In group chats with multiple bots, use `/trackstats@TrackDR0Pbot`. This uses Telegram long polling, so don't configure a webhook or run another `getUpdates` consumer with the same bot token.
 
-By default, the bot sends the top 5 tracks every Sunday at 10:00 in `Europe/Rome`. Set `LIMIT`, `TZ`, `SCHEDULE_WEEKDAY` (0=Monday through 6=Sunday), `SCHEDULE_HOUR`, and `SCHEDULE_MINUTE` in `compose.yaml` to change those defaults.
+By default, the bot sends the top 5 tracks every Sunday at 10:00 in `Europe/Rome`. The report uses heart emojis to visualize play counts and tries to attach cover art for the top track from the Cover Art Archive; if art is unavailable, it still sends the text report. Set `LIMIT`, `TZ`, `SCHEDULE_WEEKDAY` (0=Monday through 6=Sunday), `SCHEDULE_HOUR`, and `SCHEDULE_MINUTE` in `compose.yaml` to change those defaults.
 
 The bot stores ranking history in `last_week.json` and scheduler state in `last_run.txt` under `/data`. When updating an existing Compose deployment, first stop and remove its old containers, then copy either or both state files into `/srv/appdata/listenbrainz-weekly/data` to preserve rank movements and avoid a duplicate scheduled send:
 

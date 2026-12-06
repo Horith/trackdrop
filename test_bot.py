@@ -22,6 +22,7 @@ class ListenBrainzTests(unittest.TestCase):
                     "artist_name": "An Artist",
                     "listen_count": 12,
                     "recording_mbid": "1234-5678",
+                    "release_mbid": "release-1234",
                 }, {
                     "track_name": "No MBID",
                     "artist_name": "Another Artist",
@@ -45,12 +46,14 @@ class ListenBrainzTests(unittest.TestCase):
                 "playcount": "12",
                 "artist": {"name": "An Artist"},
                 "url": "https://musicbrainz.org/recording/1234-5678",
+                "cover_art_url": "https://coverartarchive.org/release/release-1234/front-250",
             },
             {
                 "name": "No MBID",
                 "playcount": "3",
                 "artist": {"name": "Another Artist"},
                 "url": "https://musicbrainz.org/search?query=Another%20Artist%20No%20MBID&type=recording",
+                "cover_art_url": None,
             },
         ])
 
@@ -116,6 +119,8 @@ class ListenBrainzTests(unittest.TestCase):
         self.assertIn("MusicBrainz", message)
         self.assertIn("A &lt;Song&gt;", message)
         self.assertIn("Artist &amp; Co", message)
+        self.assertIn("❤️", message)
+        self.assertNotIn("█", message)
         self.assertEqual(current, {"Artist & Co - A <Song>": 1})
 
 
@@ -267,6 +272,29 @@ class RecentListenTests(unittest.TestCase):
         self.assertEqual(bot.time_ago(1000, now=2020), "17 minutes ago")
         self.assertEqual(bot.time_ago(1000, now=7300), "1 hour ago")
         self.assertEqual(bot.time_ago(1000, now=87400), "1 day ago")
+
+
+class WeeklyReportTests(unittest.TestCase):
+    @patch("bot.send")
+    @patch("bot.send_photo")
+    @patch("bot.requests.get")
+    def test_weekly_report_sends_cover_then_formatted_message(self, get, send_photo, send):
+        image = Mock(status_code=200, content=b"cover", headers={"Content-Type": "image/jpeg"})
+        get.return_value = image
+        tracks = [{
+            "name": "Top Song",
+            "playcount": "12",
+            "artist": {"name": "Top Artist"},
+            "cover_art_url": "https://coverartarchive.org/release/release-1234/front-250",
+        }]
+
+        bot.send_weekly_report("token", "chat", "weekly text", tracks)
+
+        get.assert_called_once_with(tracks[0]["cover_art_url"], timeout=15)
+        send_photo.assert_called_once()
+        self.assertEqual(send_photo.call_args.args[:2], ("token", "chat"))
+        self.assertIn("Top Song", send_photo.call_args.args[4])
+        send.assert_called_once_with("token", "chat", "weekly text")
 
 
 if __name__ == "__main__":

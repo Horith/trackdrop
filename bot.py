@@ -76,6 +76,13 @@ def listenbrainz_recordings(user: str, limit: int) -> list[dict]:
             raise RuntimeError("ListenBrainz returned a recording without a title or artist")
 
         recording_mbid = recording.get("recording_mbid")
+        release_mbid = recording.get("caa_release_mbid") or recording.get("release_mbid")
+        cover_art_url = None
+        if isinstance(release_mbid, str) and release_mbid:
+            cover_art_url = (
+                f"https://coverartarchive.org/release/"
+                f"{quote(release_mbid, safe='')}/front-250"
+            )
         if recording_mbid:
             url = f"https://musicbrainz.org/recording/{quote(recording_mbid, safe='')}"
         else:
@@ -86,6 +93,7 @@ def listenbrainz_recordings(user: str, limit: int) -> list[dict]:
             "playcount": str(plays),
             "artist": {"name": artist},
             "url": url,
+            "cover_art_url": cover_art_url,
         })
     return tracks
 
@@ -169,9 +177,11 @@ def fake_tracks(limit: int) -> list[dict]:
     ]
 
 
-def bar(value: int, max_value: int, width: int = 10) -> str:
+def heart_bar(value: int, max_value: int, width: int = 5) -> str:
     filled = round(width * value / max_value) if max_value else 0
-    return "█" * filled + "░" * (width - filled)
+    if value > 0:
+        filled = max(1, filled)
+    return "❤️" * filled + "🤍" * (width - filled)
 
 
 def movement(key: str, rank: int, prev: dict) -> str:
@@ -206,12 +216,12 @@ def build_message(tracks: list[dict], prev: dict) -> tuple[str, dict]:
         links = (
             f'<a href="{html.escape(t["url"], quote=True)}">MusicBrainz</a> · '
             f'<a href="https://open.spotify.com/search/{q}">Spotify</a> · '
-            f'<a href="https://www.youtube.com/results?search_query={q}">YouTube</a>'
+            f'<a href="https://music.youtube.com/search?q={q}">YouTube Music</a>'
         )
         lines.append(
             f"<b>{i:02d} · {html.escape(title)}</b>  <code>{movement(key, i, prev)}</code>\n"
             f"🎤 {html.escape(artist)}\n"
-            f"📊 <code>{bar(plays, max_plays)}</code>  <b>{plays}</b> plays\n"
+            f"💗 {heart_bar(plays, max_plays)}  <b>{plays}</b> plays\n"
             f"🔗 {links}\n"
         )
 
@@ -299,6 +309,45 @@ def send(token: str, chat_id: str, text: str) -> None:
     )
     if not r.ok:
         raise RuntimeError(f"Telegram responded with {r.status_code}: {r.text}")
+
+
+def send_photo(token: str, chat_id: str, photo: bytes, content_type: str, caption: str) -> None:
+    r = requests.post(
+        f"https://api.telegram.org/bot{token}/sendPhoto",
+        data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"},
+        files={"photo": ("cover.jpg", photo, content_type)},
+        timeout=30,
+    )
+    if not r.ok:
+        raise RuntimeError(f"Telegram responded with {r.status_code}: {r.text}")
+
+
+def send_weekly_report(token: str, chat_id: str, text: str, tracks: list[dict]) -> None:
+    top_track = tracks[0]
+    cover_url = top_track.get("cover_art_url")
+    if cover_url:
+        try:
+            response = requests.get(cover_url, timeout=15)
+            response.raise_for_status()
+            content_type = response.headers.get("Content-Type", "").split(";", 1)[0]
+            if not content_type.startswith("image/"):
+                raise RuntimeError("cover art URL did not return an image")
+            if len(response.content) > 10 * 1024 * 1024:
+                raise RuntimeError("cover art exceeds Telegram's 10 MB photo limit")
+            title = html.escape(top_track["name"])
+            artist = html.escape(top_track["artist"]["name"])
+            plays = int(top_track["playcount"])
+            caption = (
+                f"🏆 <b>Most-played song this week</b>\n"
+                f"<b>{title}</b> — {artist}\n"
+                f"❤️ {plays} plays"
+            )
+            send_photo(token, chat_id, response.content, content_type, caption)
+        except (requests.RequestException, RuntimeError) as exc:
+            log(f"Cover image unavailable; sending text report only: {exc}")
+    else:
+        log("No album release ID for the top track; sending text report only.")
+    send(token, chat_id, text)
 
 
 def send_startup_notification(token: str) -> None:
@@ -409,10 +458,10 @@ def run_job(limit: int, fake: bool, mode: str) -> bool:
         print(text)
         print(f"\n[dry-run] length: {len(text)} characters (Telegram limit: 4096)")
     elif mode == "test":
-        send(need("TG_BOT_TOKEN"), need("TG_TEST_CHAT_ID"), text)
+        send_weekly_report(need("TG_BOT_TOKEN"), need("TG_TEST_CHAT_ID"), text, tracks)
         log("Sent to the test chat. State not saved.")
     else:
-        send(need("TG_BOT_TOKEN"), need("TG_CHAT_ID"), text)
+        send_weekly_report(need("TG_BOT_TOKEN"), need("TG_CHAT_ID"), text, tracks)
         state_file.write_text(json.dumps(current, ensure_ascii=False))
         log("Sent to the group. State saved.")
     return True
