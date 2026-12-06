@@ -121,14 +121,16 @@ class ListenBrainzTests(unittest.TestCase):
 
 class TelegramCommandTests(unittest.TestCase):
     @patch.dict(os.environ, {"LISTENBRAINZ_USER": "user"}, clear=False)
-    @patch("bot.fetch_tracks")
+    @patch("bot.listenbrainz_recent_listens")
     @patch("bot.send")
-    def test_trackstats_channel_command_replies_without_saving_history(self, send, fetch_tracks):
-        fetch_tracks.return_value = [{
-            "name": "A Song",
-            "playcount": "4",
-            "artist": {"name": "An Artist"},
-            "url": "https://musicbrainz.org/recording/1234",
+    def test_trackstats_channel_command_replies_with_recent_listens(self, send, fetch_listens):
+        fetch_listens.return_value = [{
+            "title": "A Song",
+            "artist": "An Artist",
+            "listened_at": 1_700_000_000,
+            "duration_ms": 184_000,
+            "recording_msid": "recording-msid",
+            "artist_mbid": "artist-mbid",
         }]
         update = {
             "channel_post": {
@@ -143,10 +145,11 @@ class TelegramCommandTests(unittest.TestCase):
 
             self.assertFalse((Path(temp_dir) / "last_week.json").exists())
 
-        fetch_tracks.assert_called_once_with(5, fake=False)
+        fetch_listens.assert_called_once_with("user", count=10)
         send.assert_called_once()
         self.assertEqual(send.call_args.args[:2], ("token", "-100123"))
         self.assertIn("A Song", send.call_args.args[2])
+        self.assertIn("YouTube Music", send.call_args.args[2])
 
     @patch("bot.send")
     def test_trackstats_without_weekly_listens_replies_with_empty_notice(self, send):
@@ -157,15 +160,16 @@ class TelegramCommandTests(unittest.TestCase):
             }
         }
 
-        with patch("bot.fetch_tracks", return_value=[]):
-            bot.handle_telegram_update(update, limit=5, token="token")
+        with patch("bot.listenbrainz_recent_listens", return_value=[]):
+            with patch.dict(os.environ, {"LISTENBRAINZ_USER": "user"}, clear=False):
+                bot.handle_telegram_update(update, limit=5, token="token")
 
         send.assert_called_once_with(
             "token",
             "123",
             "🎧 <b>TRACKDROP</b>\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "<i>No ListenBrainz listening activity found for this week yet.</i>",
+            "<i>No recent ListenBrainz listens found.</i>",
         )
 
     @patch("bot.requests.get")
@@ -197,6 +201,72 @@ class TelegramCommandTests(unittest.TestCase):
         send.assert_called_once()
         self.assertEqual(send.call_args.args[:2], ("token", "-100123"))
         self.assertIn("Trackdrop is online", send.call_args.args[2])
+
+
+class RecentListenTests(unittest.TestCase):
+    @patch("bot.requests.get")
+    def test_recent_listens_request_normalizes_track_and_artist_ids(self, get):
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "payload": {
+                "listens": [{
+                    "listened_at": 1_700_000_000,
+                    "track_metadata": {
+                        "track_name": "Song <One>",
+                        "artist_name": "Artist & Band",
+                        "additional_info": {
+                            "recording_msid": "track-msid",
+                            "duration_ms": 191000,
+                        },
+                        "mbid_mapping": {
+                            "artist_mbids": ["artist-mbid"],
+                        },
+                    },
+                }]
+            }
+        }
+        get.return_value = response
+
+        listens = bot.listenbrainz_recent_listens("EddieOcane", count=10)
+
+        get.assert_called_once_with(
+            "https://api.listenbrainz.org/1/user/EddieOcane/listens",
+            params={"count": 10},
+            headers={"User-Agent": bot.USER_AGENT},
+            timeout=15,
+        )
+        self.assertEqual(listens, [{
+            "title": "Song <One>",
+            "artist": "Artist & Band",
+            "listened_at": 1_700_000_000,
+            "duration_ms": 191000,
+            "recording_msid": "track-msid",
+            "artist_mbid": "artist-mbid",
+        }])
+
+    def test_recent_listens_message_links_track_artist_and_youtube_music(self):
+        message = bot.build_recent_listens_message([{
+            "title": "Song <One>",
+            "artist": "Artist & Band",
+            "listened_at": 1000,
+            "duration_ms": 191000,
+            "recording_msid": "track-msid",
+            "artist_mbid": "artist-mbid",
+        }])
+
+        self.assertIn('href="https://listenbrainz.org/track/track-msid"', message)
+        self.assertIn('href="https://listenbrainz.org/artist/artist-mbid/"', message)
+        self.assertIn(
+            "https://music.youtube.com/search?q=Artist%20%26%20Band%20Song%20%3COne%3E",
+            message,
+        )
+        self.assertIn("3:11", message)
+        self.assertIn("Song &lt;One&gt;", message)
+
+    def test_relative_time_formats_minutes_hours_and_days(self):
+        self.assertEqual(bot.time_ago(1000, now=2020), "17 minutes ago")
+        self.assertEqual(bot.time_ago(1000, now=7300), "1 hour ago")
+        self.assertEqual(bot.time_ago(1000, now=87400), "1 day ago")
 
 
 if __name__ == "__main__":

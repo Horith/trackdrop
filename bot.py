@@ -26,6 +26,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR  # overridden in main() by DATA_DIR (Docker volume)
 LISTENBRAINZ_URL = "https://api.listenbrainz.org/1"
 USER_AGENT = "Trackdrop/1.0 (https://github.com/Horith/trackdrop)"
+RECENT_LISTEN_LIMIT = 10
 
 
 def load_env(path: Path) -> None:
@@ -87,6 +88,64 @@ def listenbrainz_recordings(user: str, limit: int) -> list[dict]:
             "url": url,
         })
     return tracks
+
+
+def listenbrainz_recent_listens(user: str, count: int = RECENT_LISTEN_LIMIT) -> list[dict]:
+    r = requests.get(
+        f"{LISTENBRAINZ_URL}/user/{quote(user, safe='')}/listens",
+        params={"count": count},
+        headers={"User-Agent": USER_AGENT},
+        timeout=15,
+    )
+    if r.status_code == 204:
+        return []
+    r.raise_for_status()
+    data = r.json()
+    payload = data.get("payload") if isinstance(data, dict) else None
+    listens = payload.get("listens") if isinstance(payload, dict) else None
+    if not isinstance(listens, list):
+        raise RuntimeError("ListenBrainz returned an unexpected recent-listens response")
+
+    result = []
+    for listen in listens:
+        metadata = listen.get("track_metadata") if isinstance(listen, dict) else None
+        if not isinstance(metadata, dict):
+            raise RuntimeError("ListenBrainz returned a listen without track metadata")
+        title = metadata.get("track_name")
+        artist = metadata.get("artist_name")
+        if not isinstance(title, str) or not title or not isinstance(artist, str) or not artist:
+            raise RuntimeError("ListenBrainz returned a listen without a title or artist")
+
+        additional = metadata.get("additional_info")
+        additional = additional if isinstance(additional, dict) else {}
+        mapping = metadata.get("mbid_mapping")
+        mapping = mapping if isinstance(mapping, dict) else {}
+        artist_mbids = mapping.get("artist_mbids") or additional.get("artist_mbids") or []
+        artist_mbid = next(
+            (mbid for mbid in artist_mbids if isinstance(mbid, str) and mbid),
+            None,
+        ) if isinstance(artist_mbids, list) else None
+        recording_msid = additional.get("recording_msid") or listen.get("recording_msid")
+        if not isinstance(recording_msid, str):
+            recording_msid = None
+        try:
+            listened_at = int(listen["listened_at"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError("ListenBrainz returned an invalid listen timestamp") from exc
+        try:
+            duration_ms = int(additional["duration_ms"]) if additional.get("duration_ms") else None
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("ListenBrainz returned an invalid track duration") from exc
+
+        result.append({
+            "title": title,
+            "artist": artist,
+            "listened_at": listened_at,
+            "duration_ms": duration_ms,
+            "recording_msid": recording_msid,
+            "artist_mbid": artist_mbid,
+        })
+    return result
 
 
 def fake_tracks(limit: int) -> list[dict]:
@@ -165,6 +224,72 @@ def build_message(tracks: list[dict], prev: dict) -> tuple[str, dict]:
     return "\n".join(lines), current
 
 
+def format_duration(duration_ms: int) -> str:
+    total_seconds = duration_ms // 1000
+    return f"{total_seconds // 60}:{total_seconds % 60:02d}"
+
+
+def time_ago(timestamp: int, now: float | None = None) -> str:
+    elapsed_minutes = max(0, int(((now if now is not None else datetime.now().timestamp()) - timestamp) // 60))
+    if elapsed_minutes < 1:
+        return "just now"
+    if elapsed_minutes < 60:
+        unit = "minute" if elapsed_minutes == 1 else "minutes"
+        return f"{elapsed_minutes} {unit} ago"
+    elapsed_hours = elapsed_minutes // 60
+    if elapsed_hours < 24:
+        unit = "hour" if elapsed_hours == 1 else "hours"
+        return f"{elapsed_hours} {unit} ago"
+    elapsed_days = elapsed_hours // 24
+    unit = "day" if elapsed_days == 1 else "days"
+    return f"{elapsed_days} {unit} ago"
+
+
+def format_listen_time(timestamp: int) -> str:
+    timezone = ZoneInfo(os.environ.get("TZ", "Europe/Rome"))
+    return datetime.fromtimestamp(timestamp, timezone).strftime("%H:%M")
+
+
+def build_recent_listens_message(listens: list[dict]) -> str:
+    lines = [
+        "🎧 <b>YOUR LATEST LISTENS</b>",
+        "<i>ListenBrainz · newest first</i>",
+        "━━━━━━━━━━━━━━━━━━",
+        "",
+    ]
+    for index, listen in enumerate(listens, start=1):
+        title = html.escape(listen["title"])
+        artist = html.escape(listen["artist"])
+        recording_msid = listen.get("recording_msid")
+        if recording_msid:
+            title = (
+                f'<a href="https://listenbrainz.org/track/'
+                f'{quote(recording_msid, safe="")}">{title}</a>'
+            )
+        artist_mbid = listen.get("artist_mbid")
+        if artist_mbid:
+            artist = (
+                f'<a href="https://listenbrainz.org/artist/'
+                f'{quote(artist_mbid, safe="")}/">{artist}</a>'
+            )
+        youtube_query = quote(f'{listen["artist"]} {listen["title"]}', safe="")
+
+        details = []
+        if listen.get("duration_ms"):
+            details.append(format_duration(listen["duration_ms"]))
+        if listen.get("listened_at") is not None:
+            details.insert(0, format_listen_time(listen["listened_at"]))
+            details.append(time_ago(listen["listened_at"]))
+        detail_line = f" · {' · '.join(details)}" if details else ""
+        lines.append(
+            f"<b>{index:02d} · {title}</b>  "
+            f'<a href="https://music.youtube.com/search?q={youtube_query}">▶ YouTube Music</a>\n'
+            f"🎤 {artist}\n"
+            f"🕒 {detail_line.lstrip(' ·')}\n"
+        )
+    return "\n".join(lines)
+
+
 def send(token: str, chat_id: str, text: str) -> None:
     r = requests.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
@@ -213,22 +338,23 @@ def handle_telegram_update(update: dict, limit: int, token: str) -> None:
     log("Received /trackstats command.")
 
     try:
-        tracks = fetch_tracks(limit, fake=False)
+        listens = listenbrainz_recent_listens(
+            need("LISTENBRAINZ_USER"),
+            count=RECENT_LISTEN_LIMIT,
+        )
     except (requests.RequestException, RuntimeError) as exc:
         log(f"Could not fetch ListenBrainz stats for /trackstats: {exc}")
         send(token, chat_id, "Couldn't load ListenBrainz stats right now. Please try again later.")
         return
 
-    if not tracks:
+    if not listens:
         response = (
             "🎧 <b>TRACKDROP</b>\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "<i>No ListenBrainz listening activity found for this week yet.</i>"
+            "<i>No recent ListenBrainz listens found.</i>"
         )
     else:
-        state_file = DATA_DIR / "last_week.json"
-        previous = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
-        response, _ = build_message(tracks, previous)
+        response = build_recent_listens_message(listens)
     send(token, chat_id, response)
     log("Replied to /trackstats.")
 
