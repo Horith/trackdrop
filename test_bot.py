@@ -126,6 +126,38 @@ class ListenBrainzTests(unittest.TestCase):
 
 class TelegramCommandTests(unittest.TestCase):
     @patch.dict(os.environ, {"LISTENBRAINZ_USER": "user"}, clear=False)
+    @patch("bot.listenbrainz_recent_listens", return_value=[])
+    @patch("bot.send")
+    def test_trackstats_accepts_bot_mention_before_command(self, send, fetch_listens):
+        update = {
+            "message": {
+                "text": "@TrackDR0Pbot /trackstats",
+                "chat": {"id": -100123},
+            }
+        }
+
+        bot.handle_telegram_update(update, limit=5, token="token")
+
+        fetch_listens.assert_called_once_with("user", count=10)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[:2], ("token", "-100123"))
+        self.assertIn("No recent ListenBrainz listens", send.call_args.args[2])
+
+    @patch("bot.send")
+    def test_start_replies_with_command_help(self, send):
+        update = {
+            "message": {
+                "text": "/start",
+                "chat": {"id": 123},
+            }
+        }
+
+        bot.handle_telegram_update(update, limit=5, token="token")
+
+        send.assert_called_once()
+        self.assertIn("/trackstats", send.call_args.args[2])
+
+    @patch.dict(os.environ, {"LISTENBRAINZ_USER": "user"}, clear=False)
     @patch("bot.listenbrainz_recent_listens")
     @patch("bot.send")
     def test_trackstats_channel_command_replies_with_recent_listens(self, send, fetch_listens):

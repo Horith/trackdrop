@@ -355,7 +355,8 @@ def send_startup_notification(token: str) -> None:
         token,
         need("TG_CHAT_ID"),
         "✅ <b>Trackdrop is online</b>\n"
-        "<i>Weekly ListenBrainz stats are running. Send /trackstats for the latest recap.</i>",
+        "<i>Weekly ListenBrainz stats are running. Send /trackstats for the latest recap. "
+        "In groups, use /trackstats@TrackDR0Pbot or mention the bot before the command.</i>",
     )
 
 
@@ -376,14 +377,30 @@ def handle_telegram_update(update: dict, limit: int, token: str) -> None:
     text = message.get("text")
     if not isinstance(text, str) or not text.strip():
         return
-    command = text.strip().split(maxsplit=1)[0].split("@", 1)[0].casefold()
-    if command != "/trackstats":
+
+    words = text.strip().split()
+    command_word = words[0]
+    if command_word.startswith("@") and len(words) > 1:
+        command_word = words[1]
+    command = command_word.split("@", 1)[0].casefold()
+    if command not in {"/start", "/trackstats"}:
         return
 
     chat = message.get("chat")
     if not isinstance(chat, dict) or chat.get("id") is None:
-        raise RuntimeError("Telegram /trackstats update has no chat ID")
+        raise RuntimeError(f"Telegram {command} update has no chat ID")
     chat_id = str(chat["id"])
+    if command == "/start":
+        send(
+            token,
+            chat_id,
+            "🎧 <b>Trackdrop</b>\n"
+            "Use /trackstats to see your latest 10 ListenBrainz listens.\n"
+            "In groups, send /trackstats@TrackDR0Pbot or mention the bot before the command.",
+        )
+        log("Replied to /start.")
+        return
+
     log("Received /trackstats command.")
 
     try:
@@ -430,6 +447,16 @@ def poll_telegram_updates(token: str, limit: int, offset_file: Path) -> None:
     updates = data.get("result")
     if not isinstance(updates, list):
         raise RuntimeError("Telegram getUpdates returned an invalid update list")
+
+    if updates:
+        update_types = sorted({
+            key
+            for update in updates
+            if isinstance(update, dict)
+            for key in ("message", "channel_post")
+            if key in update
+        })
+        log(f"Telegram delivered {len(updates)} update(s): {', '.join(update_types) or 'other update'}.")
 
     for update in updates:
         update_id = update.get("update_id") if isinstance(update, dict) else None
