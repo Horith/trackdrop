@@ -88,7 +88,7 @@ class ListenBrainzTests(unittest.TestCase):
                 result = bot.run_job(limit=1, fake=True, mode="dry")
 
             self.assertTrue(result)
-            self.assertIn("My weekly listening stats", output.getvalue())
+            self.assertIn("TRACKDROP", output.getvalue())
             send.assert_not_called()
             self.assertFalse((Path(temp_dir) / "last_week.json").exists())
 
@@ -163,7 +163,9 @@ class TelegramCommandTests(unittest.TestCase):
         send.assert_called_once_with(
             "token",
             "123",
-            "<b>No ListenBrainz listening activity found for this week.</b>",
+            "🎧 <b>TRACKDROP</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "<i>No ListenBrainz listening activity found for this week yet.</i>",
         )
 
     @patch("bot.requests.get")
@@ -186,6 +188,15 @@ class TelegramCommandTests(unittest.TestCase):
             params={"timeout": 20, "allowed_updates": '["message", "channel_post"]'},
             timeout=30,
         )
+
+    @patch.dict(os.environ, {"TG_CHAT_ID": "-100123"}, clear=False)
+    @patch("bot.send")
+    def test_startup_notification_goes_to_main_chat(self, send):
+        bot.send_startup_notification("token")
+
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[:2], ("token", "-100123"))
+        self.assertIn("Trackdrop is online", send.call_args.args[2])
 
 
 if __name__ == "__main__":

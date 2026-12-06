@@ -129,7 +129,12 @@ def movement(key: str, rank: int, prev: dict) -> str:
 def build_message(tracks: list[dict], prev: dict) -> tuple[str, dict]:
     max_plays = int(tracks[0]["playcount"])
     current: dict[str, int] = {}
-    lines = ["<b>My weekly listening stats</b>", ""]
+    lines = [
+        "🎧 <b>TRACKDROP</b>",
+        "<i>Your weekly listening recap</i>",
+        "━━━━━━━━━━━━━━━━━━",
+        "",
+    ]
 
     for i, t in enumerate(tracks, start=1):
         artist = t["artist"]["name"]
@@ -145,16 +150,17 @@ def build_message(tracks: list[dict], prev: dict) -> tuple[str, dict]:
             f'<a href="https://www.youtube.com/results?search_query={q}">YouTube</a>'
         )
         lines.append(
-            f"<b>{i}. {html.escape(title)}</b> ({movement(key, i, prev)})\n"
-            f"{html.escape(artist)}\n"
-            f"<code>{bar(plays, max_plays)}</code> {plays} plays\n"
-            f"{links}\n"
+            f"<b>{i:02d} · {html.escape(title)}</b>  <code>{movement(key, i, prev)}</code>\n"
+            f"🎤 {html.escape(artist)}\n"
+            f"📊 <code>{bar(plays, max_plays)}</code>  <b>{plays}</b> plays\n"
+            f"🔗 {links}\n"
         )
 
     top_artist = tracks[0]["artist"]["name"]
     lines.append(
-        f"The most played track is by <i>{html.escape(top_artist)}</i>, "
-        f"{max_plays} plays this week."
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"🏆 Most-played artist: <b>{html.escape(top_artist)}</b> "
+        f"· <b>{max_plays}</b> plays"
     )
     return "\n".join(lines), current
 
@@ -168,6 +174,15 @@ def send(token: str, chat_id: str, text: str) -> None:
     )
     if not r.ok:
         raise RuntimeError(f"Telegram responded with {r.status_code}: {r.text}")
+
+
+def send_startup_notification(token: str) -> None:
+    send(
+        token,
+        need("TG_CHAT_ID"),
+        "✅ <b>Trackdrop is online</b>\n"
+        "<i>Weekly ListenBrainz stats are running. Send /trackstats for the latest recap.</i>",
+    )
 
 
 def log(msg: str) -> None:
@@ -195,6 +210,7 @@ def handle_telegram_update(update: dict, limit: int, token: str) -> None:
     if not isinstance(chat, dict) or chat.get("id") is None:
         raise RuntimeError("Telegram /trackstats update has no chat ID")
     chat_id = str(chat["id"])
+    log("Received /trackstats command.")
 
     try:
         tracks = fetch_tracks(limit, fake=False)
@@ -204,7 +220,11 @@ def handle_telegram_update(update: dict, limit: int, token: str) -> None:
         return
 
     if not tracks:
-        response = "<b>No ListenBrainz listening activity found for this week.</b>"
+        response = (
+            "🎧 <b>TRACKDROP</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "<i>No ListenBrainz listening activity found for this week yet.</i>"
+        )
     else:
         state_file = DATA_DIR / "last_week.json"
         previous = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
@@ -291,6 +311,11 @@ def daemon(limit: int) -> None:
     token = need("TG_BOT_TOKEN")
     log(f"Daemon active: day {weekday} at {hour:02d}:{minute:02d} ({tz.key}).")
     log("Telegram /trackstats polling enabled.")
+    try:
+        send_startup_notification(token)
+        log("Startup notification sent.")
+    except (requests.RequestException, RuntimeError) as exc:
+        log(f"Startup notification failed: {exc}")
 
     while True:
         try:
