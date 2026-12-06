@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-ListenBrainz weekly top tracks sent to Telegram.
+ListenBrainz listening reports sent to Telegram.
 
 Modes:
   python3 bot.py                  send to the group (TG_CHAT_ID), save state
   python3 bot.py --dry-run        print the message, don't send or save state
   python3 bot.py --test           send to TG_TEST_CHAT_ID, don't save state
   python3 bot.py --fake           use sample data without an API call
-  python3 bot.py --daemon         poll /trackstats and send weekly stats
+  python3 bot.py --daily          send today's most-listened track
+  python3 bot.py --daemon         poll /trackstats and send scheduled reports
 """
 import argparse
 import html
@@ -27,6 +28,8 @@ DATA_DIR = BASE_DIR  # overridden in main() by DATA_DIR (Docker volume)
 LISTENBRAINZ_URL = "https://api.listenbrainz.org/1"
 USER_AGENT = "Trackdrop/1.0 (https://github.com/Horith/trackdrop)"
 RECENT_LISTEN_LIMIT = 10
+DAILY_LISTEN_LIMIT = 1000
+SPOTIFY_LINK = "https://bit.ly/4B8fTJy"
 
 
 def load_env(path: Path) -> None:
@@ -77,12 +80,7 @@ def listenbrainz_recordings(user: str, limit: int) -> list[dict]:
 
         recording_mbid = recording.get("recording_mbid")
         release_mbid = recording.get("caa_release_mbid") or recording.get("release_mbid")
-        cover_art_url = None
-        if isinstance(release_mbid, str) and release_mbid:
-            cover_art_url = (
-                f"https://coverartarchive.org/release/"
-                f"{quote(release_mbid, safe='')}/front-250"
-            )
+        cover_art_url = cover_art_url_for_release(release_mbid)
         if recording_mbid:
             url = f"https://musicbrainz.org/recording/{quote(recording_mbid, safe='')}"
         else:
@@ -98,10 +96,27 @@ def listenbrainz_recordings(user: str, limit: int) -> list[dict]:
     return tracks
 
 
-def listenbrainz_recent_listens(user: str, count: int = RECENT_LISTEN_LIMIT) -> list[dict]:
+def cover_art_url_for_release(release_mbid: str | None) -> str | None:
+    if not isinstance(release_mbid, str) or not release_mbid:
+        return None
+    return (
+        f"https://coverartarchive.org/release/"
+        f"{quote(release_mbid, safe='')}/front-250"
+    )
+
+
+def listenbrainz_recent_listens(
+    user: str,
+    count: int = RECENT_LISTEN_LIMIT,
+    *,
+    max_ts: int | None = None,
+) -> list[dict]:
+    params = {"count": count}
+    if max_ts is not None:
+        params["max_ts"] = max_ts
     r = requests.get(
         f"{LISTENBRAINZ_URL}/user/{quote(user, safe='')}/listens",
-        params={"count": count},
+        params=params,
         headers={"User-Agent": USER_AGENT},
         timeout=15,
     )
@@ -136,6 +151,17 @@ def listenbrainz_recent_listens(user: str, count: int = RECENT_LISTEN_LIMIT) -> 
         recording_msid = additional.get("recording_msid") or listen.get("recording_msid")
         if not isinstance(recording_msid, str):
             recording_msid = None
+        recording_mbid = mapping.get("recording_mbid") or additional.get("recording_mbid")
+        if not isinstance(recording_mbid, str):
+            recording_mbid = None
+        release_mbid = (
+            mapping.get("caa_release_mbid")
+            or mapping.get("release_mbid")
+            or additional.get("caa_release_mbid")
+            or additional.get("release_mbid")
+        )
+        if not isinstance(release_mbid, str):
+            release_mbid = None
         try:
             listened_at = int(listen["listened_at"])
         except (KeyError, TypeError, ValueError) as exc:
@@ -151,9 +177,58 @@ def listenbrainz_recent_listens(user: str, count: int = RECENT_LISTEN_LIMIT) -> 
             "listened_at": listened_at,
             "duration_ms": duration_ms,
             "recording_msid": recording_msid,
+            "recording_mbid": recording_mbid,
             "artist_mbid": artist_mbid,
+            "release_mbid": release_mbid,
+            "cover_art_url": cover_art_url_for_release(release_mbid),
         })
     return result
+
+
+def daily_top_track(listens: list[dict], start_ts: int, end_ts: int) -> dict | None:
+    grouped: dict[str, dict] = {}
+    for listen in listens:
+        listened_at = listen["listened_at"]
+        if not start_ts <= listened_at <= end_ts:
+            continue
+        recording_id = listen.get("recording_mbid") or listen.get("recording_msid")
+        fallback_id = f"{listen['artist'].casefold()}|{listen['title'].casefold()}"
+        key = f"recording:{recording_id}" if recording_id else f"name:{fallback_id}"
+        if key not in grouped:
+            grouped[key] = {**listen, "play_count": 0}
+        else:
+            metadata_fields = (
+                "recording_msid", "recording_mbid", "artist_mbid", "release_mbid", "cover_art_url",
+            )
+            for field in metadata_fields:
+                if not grouped[key].get(field) and listen.get(field):
+                    grouped[key][field] = listen[field]
+        grouped[key]["play_count"] += 1
+    if not grouped:
+        return None
+    return max(grouped.values(), key=lambda track: (track["play_count"], track["listened_at"]))
+
+
+def fake_daily_listens(end: datetime) -> list[dict]:
+    samples = [
+        ("AC/DC", "Back In Black", 5),
+        ("Guns N' Roses", "Sweet Child O' Mine", 3),
+        ("Daft Punk", "Around the World & Back", 2),
+    ]
+    listens = []
+    for sample_index, (artist, title, count) in enumerate(samples, start=1):
+        for index in range(count):
+            listens.append({
+                "title": title,
+                "artist": artist,
+                "listened_at": int(end.timestamp()) - index * 600,
+                "recording_msid": f"fake-track-{sample_index}",
+                "recording_mbid": None,
+                "artist_mbid": None,
+                "release_mbid": None,
+                "cover_art_url": None,
+            })
+    return listens
 
 
 def fake_tracks(limit: int) -> list[dict]:
@@ -300,6 +375,52 @@ def build_recent_listens_message(listens: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def build_daily_message(track: dict, start: datetime, end: datetime) -> str:
+    title = html.escape(track["title"])
+    artist = html.escape(track["artist"])
+    recording_msid = track.get("recording_msid")
+    recording_mbid = track.get("recording_mbid")
+    artist_mbid = track.get("artist_mbid")
+
+    if recording_msid:
+        title = (
+            f'<a href="https://listenbrainz.org/track/'
+            f'{quote(recording_msid, safe="")}">{title}</a>'
+        )
+    elif recording_mbid:
+        title = (
+            f'<a href="https://musicbrainz.org/recording/'
+            f'{quote(recording_mbid, safe="")}">{title}</a>'
+        )
+    if artist_mbid:
+        artist = (
+            f'<a href="https://listenbrainz.org/artist/'
+            f'{quote(artist_mbid, safe="")}/">{artist}</a>'
+        )
+
+    query = quote(f'{track["artist"]} {track["title"]}', safe="")
+    links = (
+        f'<a href="{SPOTIFY_LINK}">Spotify</a> · '
+        f'<a href="https://music.youtube.com/search?q={query}">YouTube Music</a>'
+    )
+    if recording_mbid:
+        links += (
+            f' · <a href="https://musicbrainz.org/recording/'
+            f'{quote(recording_mbid, safe="")}">MusicBrainz</a>'
+        )
+
+    timezone = start.tzinfo.key if isinstance(start.tzinfo, ZoneInfo) else "local time"
+    return (
+        "🎧 <b>TRACKDROP · BRANO PIÙ ASCOLTATO OGGI</b>\n"
+        f"<i>{start.strftime('%H:%M')}–{end.strftime('%H:%M')} · {html.escape(timezone)}</i>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"🎵 <b>{title}</b>\n"
+        f"🎤 {artist}\n"
+        f"❤️ <b>{track['play_count']}</b> ascolti\n\n"
+        f"🔗 {links}"
+    )
+
+
 def send(token: str, chat_id: str, text: str) -> None:
     r = requests.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
@@ -350,12 +471,36 @@ def send_weekly_report(token: str, chat_id: str, text: str, tracks: list[dict]) 
     send(token, chat_id, text)
 
 
+def send_daily_report(token: str, chat_id: str, text: str, track: dict) -> None:
+    cover_url = track.get("cover_art_url")
+    if cover_url:
+        try:
+            response = requests.get(cover_url, timeout=15)
+            response.raise_for_status()
+            content_type = response.headers.get("Content-Type", "").split(";", 1)[0]
+            if not content_type.startswith("image/"):
+                raise RuntimeError("cover art URL did not return an image")
+            if len(response.content) > 10 * 1024 * 1024:
+                raise RuntimeError("cover art exceeds Telegram's 10 MB photo limit")
+            caption = (
+                "🏆 <b>Brano più ascoltato oggi</b>\n"
+                f"<b>{html.escape(track['title'])}</b> — {html.escape(track['artist'])}\n"
+                f"❤️ {track['play_count']} ascolti"
+            )
+            send_photo(token, chat_id, response.content, content_type, caption)
+        except (requests.RequestException, RuntimeError) as exc:
+            log(f"Daily cover image unavailable; sending text report only: {exc}")
+    else:
+        log("No album release ID for today's top track; sending text report only.")
+    send(token, chat_id, text)
+
+
 def send_startup_notification(token: str) -> None:
     send(
         token,
         need("TG_CHAT_ID"),
         "✅ <b>Trackdrop is online</b>\n"
-        "<i>Weekly ListenBrainz stats are running. Send /trackstats for the latest recap. "
+        "<i>Daily and weekly ListenBrainz stats are running. Send /trackstats for the latest recap. "
         "In groups, use /trackstats@TrackDR0Pbot or mention the bot before the command.</i>",
     )
 
@@ -494,6 +639,43 @@ def run_job(limit: int, fake: bool, mode: str) -> bool:
     return True
 
 
+def run_daily_job(
+    mode: str,
+    fake: bool = False,
+    period_end: datetime | None = None,
+) -> bool:
+    timezone = ZoneInfo(os.environ.get("TZ", "Europe/Rome"))
+    end = period_end or datetime.now(timezone)
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone)
+    start = end.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    if fake:
+        listens = fake_daily_listens(end)
+    else:
+        listens = listenbrainz_recent_listens(
+            need("LISTENBRAINZ_USER"),
+            count=DAILY_LISTEN_LIMIT,
+            max_ts=int(end.timestamp()) + 1,
+        )
+    track = daily_top_track(listens, int(start.timestamp()), int(end.timestamp()))
+    if track is None:
+        log("No listens in today's 00:00–20:30 window. No daily post sent.")
+        return False
+
+    message = build_daily_message(track, start, end)
+    if mode == "dry":
+        print(message)
+        print(f"\n[dry-run] daily plays: {track['play_count']}")
+    elif mode == "test":
+        send_daily_report(need("TG_BOT_TOKEN"), need("TG_TEST_CHAT_ID"), message, track)
+        log("Daily post sent to the test chat. State not saved.")
+    else:
+        send_daily_report(need("TG_BOT_TOKEN"), need("TG_CHAT_ID"), message, track)
+        log("Daily post sent to the group.")
+    return True
+
+
 def previous_slot(now: datetime, weekday: int, hour: int, minute: int) -> datetime:
     """Returns the most recent scheduled sending time that has already passed."""
     slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
@@ -509,9 +691,16 @@ def daemon(limit: int) -> None:
     hour = int(os.environ.get("SCHEDULE_HOUR", "10"))
     minute = int(os.environ.get("SCHEDULE_MINUTE", "0"))
     last_run_file = DATA_DIR / "last_run.txt"
+    daily_hour = int(os.environ.get("DAILY_SCHEDULE_HOUR", "20"))
+    daily_minute = int(os.environ.get("DAILY_SCHEDULE_MINUTE", "30"))
+    last_daily_run_file = DATA_DIR / "last_daily_run.txt"
+    last_daily_attempt_file = DATA_DIR / "last_daily_attempt.txt"
     update_offset_file = DATA_DIR / "telegram_update_offset.txt"
     token = need("TG_BOT_TOKEN")
-    log(f"Daemon active: day {weekday} at {hour:02d}:{minute:02d} ({tz.key}).")
+    log(
+        f"Daemon active: daily at {daily_hour:02d}:{daily_minute:02d}; "
+        f"weekly day {weekday} at {hour:02d}:{minute:02d} ({tz.key})."
+    )
     log("Telegram /trackstats polling enabled.")
     try:
         send_startup_notification(token)
@@ -527,6 +716,32 @@ def daemon(limit: int) -> None:
             time.sleep(10)
 
         now = datetime.now(tz)
+        daily_slot = now.replace(
+            hour=daily_hour, minute=daily_minute, second=0, microsecond=0,
+        )
+        last_daily_run = (
+            datetime.fromisoformat(last_daily_run_file.read_text().strip())
+            if last_daily_run_file.exists() else None
+        )
+        last_daily_attempt = (
+            datetime.fromisoformat(last_daily_attempt_file.read_text().strip())
+            if last_daily_attempt_file.exists() else None
+        )
+        if (
+            now >= daily_slot
+            and (last_daily_run is None or last_daily_run < daily_slot)
+            and (
+                last_daily_attempt is None
+                or now - last_daily_attempt >= timedelta(minutes=5)
+            )
+        ):
+            try:
+                last_daily_attempt_file.write_text(now.isoformat())
+                run_daily_job("real", fake=False, period_end=daily_slot)
+                last_daily_run_file.write_text(daily_slot.isoformat())
+            except Exception as exc:  # noqa: BLE001
+                log(f"Daily post failed; will retry in five minutes: {exc}")
+
         slot = previous_slot(now, weekday, hour, minute)
         last_run = (datetime.fromisoformat(last_run_file.read_text().strip())
                     if last_run_file.exists() else None)
@@ -554,6 +769,7 @@ def main() -> None:
     ap.add_argument("--test", action="store_true", help="send to TG_TEST_CHAT_ID, do not save state")
     ap.add_argument("--fake", action="store_true", help="use fake data, no ListenBrainz API call")
     ap.add_argument("--daemon", action="store_true", help="integrated scheduler, for Docker")
+    ap.add_argument("--daily", action="store_true", help="run today's most-listened track report")
     ap.add_argument("--limit", type=int, default=int(os.environ.get("LIMIT", "5")),
                     help="number of tracks (default: 5)")
     args = ap.parse_args()
@@ -568,7 +784,10 @@ def main() -> None:
 
     mode = "dry" if args.dry_run else "test" if args.test else "real"
     try:
-        run_job(args.limit, args.fake, mode)
+        if args.daily:
+            run_daily_job(mode, fake=args.fake)
+        else:
+            run_job(args.limit, args.fake, mode)
     except Exception as exc:  # noqa: BLE001
         sys.exit(f"Error: {exc}")
 

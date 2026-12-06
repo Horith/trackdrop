@@ -2,8 +2,10 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime
 from io import StringIO
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from unittest.mock import Mock, patch
 
 import bot
@@ -254,6 +256,8 @@ class RecentListenTests(unittest.TestCase):
                         "additional_info": {
                             "recording_msid": "track-msid",
                             "duration_ms": 191000,
+                            "recording_mbid": "recording-mbid",
+                            "release_mbid": "release-mbid",
                         },
                         "mbid_mapping": {
                             "artist_mbids": ["artist-mbid"],
@@ -278,8 +282,29 @@ class RecentListenTests(unittest.TestCase):
             "listened_at": 1_700_000_000,
             "duration_ms": 191000,
             "recording_msid": "track-msid",
+            "recording_mbid": "recording-mbid",
             "artist_mbid": "artist-mbid",
+            "release_mbid": "release-mbid",
+            "cover_art_url": "https://coverartarchive.org/release/release-mbid/front-250",
         }])
+
+    @patch("bot.requests.get")
+    def test_recent_listens_supports_max_timestamp_for_daily_cutoff(self, get):
+        response = Mock(status_code=200)
+        response.json.return_value = {"payload": {"listens": []}}
+        get.return_value = response
+
+        self.assertEqual(
+            bot.listenbrainz_recent_listens("user", count=1000, max_ts=1_800_000_001),
+            [],
+        )
+
+        get.assert_called_once_with(
+            "https://api.listenbrainz.org/1/user/user/listens",
+            params={"count": 1000, "max_ts": 1_800_000_001},
+            headers={"User-Agent": bot.USER_AGENT},
+            timeout=15,
+        )
 
     def test_recent_listens_message_links_track_artist_and_youtube_music(self):
         message = bot.build_recent_listens_message([{
@@ -304,6 +329,108 @@ class RecentListenTests(unittest.TestCase):
         self.assertEqual(bot.time_ago(1000, now=2020), "17 minutes ago")
         self.assertEqual(bot.time_ago(1000, now=7300), "1 hour ago")
         self.assertEqual(bot.time_ago(1000, now=87400), "1 day ago")
+
+
+class DailyReportTests(unittest.TestCase):
+    def test_daily_top_track_counts_only_listens_inside_the_window(self):
+        listens = [
+            {"title": "Top", "artist": "Artist", "recording_mbid": "top-id",
+             "recording_msid": "one", "listened_at": 500},
+            {"title": "Top", "artist": "Artist", "recording_mbid": "top-id",
+             "recording_msid": "two", "listened_at": 700},
+            {"title": "Outside", "artist": "Artist", "recording_mbid": "out-id",
+             "recording_msid": "three", "listened_at": 1000},
+            {"title": "Too early", "artist": "Artist", "recording_mbid": "early-id",
+             "recording_msid": "four", "listened_at": 99},
+        ]
+
+        top = bot.daily_top_track(listens, start_ts=100, end_ts=999)
+
+        self.assertEqual(top["title"], "Top")
+        self.assertEqual(top["play_count"], 2)
+
+    def test_daily_message_uses_listenbrainz_and_fixed_spotify_link(self):
+        timezone = ZoneInfo("Europe/Rome")
+        start = datetime(2026, 12, 7, 0, 0, tzinfo=timezone)
+        end = datetime(2026, 12, 7, 20, 30, tzinfo=timezone)
+        message = bot.build_daily_message({
+            "title": "Song <One>",
+            "artist": "Artist & Band",
+            "recording_msid": "track-msid",
+            "recording_mbid": "recording-mbid",
+            "artist_mbid": "artist-mbid",
+            "play_count": 4,
+        }, start, end)
+
+        self.assertIn('href="https://listenbrainz.org/track/track-msid"', message)
+        self.assertIn('href="https://listenbrainz.org/artist/artist-mbid/"', message)
+        self.assertIn('<a href="https://bit.ly/4B8fTJy">Spotify</a>', message)
+        self.assertIn("https://music.youtube.com/search?q=Artist%20%26%20Band%20Song%20%3COne%3E", message)
+        self.assertIn("https://musicbrainz.org/recording/recording-mbid", message)
+        self.assertIn("Song &lt;One&gt;", message)
+
+    @patch.dict(os.environ, {"LISTENBRAINZ_USER": "user"}, clear=False)
+    @patch("bot.listenbrainz_recent_listens")
+    def test_daily_job_uses_timestamp_cutoff_and_previews_top_track(self, fetch_listens):
+        timezone = ZoneInfo("Europe/Rome")
+        end = datetime(2026, 12, 7, 20, 30, tzinfo=timezone)
+        start_ts = int(end.replace(hour=0, minute=0).timestamp())
+        fetch_listens.return_value = [{
+            "title": "Most Played",
+            "artist": "Artist",
+            "listened_at": start_ts + 600,
+            "recording_msid": "track-id",
+            "recording_mbid": None,
+            "artist_mbid": None,
+            "release_mbid": None,
+            "cover_art_url": None,
+        }] * 3
+        output = StringIO()
+
+        with redirect_stdout(output):
+            sent = bot.run_daily_job("dry", period_end=end)
+
+        self.assertTrue(sent)
+        fetch_listens.assert_called_once_with(
+            "user",
+            count=bot.DAILY_LISTEN_LIMIT,
+            max_ts=int(end.timestamp()) + 1,
+        )
+        self.assertIn("Most Played", output.getvalue())
+        self.assertIn("3</b> ascolti", output.getvalue())
+
+    @patch.dict(os.environ, {"LISTENBRAINZ_USER": "user"}, clear=False)
+    @patch("bot.send")
+    @patch("bot.listenbrainz_recent_listens", return_value=[])
+    def test_daily_job_skips_post_when_there_are_no_listens(self, fetch_listens, send):
+        sent = bot.run_daily_job("real")
+
+        self.assertFalse(sent)
+        fetch_listens.assert_called_once()
+        send.assert_not_called()
+
+    @patch("bot.send")
+    @patch("bot.send_photo")
+    @patch("bot.requests.get")
+    def test_daily_report_attaches_album_cover_then_sends_links(self, get, send_photo, send):
+        get.return_value = Mock(
+            status_code=200,
+            content=b"cover",
+            headers={"Content-Type": "image/jpeg"},
+        )
+        track = {
+            "title": "Top Song",
+            "artist": "Top Artist",
+            "play_count": 3,
+            "cover_art_url": "https://coverartarchive.org/release/release-id/front-250",
+        }
+
+        bot.send_daily_report("token", "chat", "daily links", track)
+
+        get.assert_called_once_with(track["cover_art_url"], timeout=15)
+        send_photo.assert_called_once()
+        self.assertIn("Top Song", send_photo.call_args.args[4])
+        send.assert_called_once_with("token", "chat", "daily links")
 
 
 class WeeklyReportTests(unittest.TestCase):

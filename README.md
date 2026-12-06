@@ -1,6 +1,6 @@
 # Trackdrop
 
-A Telegram bot that posts your weekly top tracks from ListenBrainz.
+A Telegram bot that posts daily and weekly music listening stats from ListenBrainz.
 
 Trackdrop reads public top-recording statistics from the ListenBrainz API. It does not need a Last.fm API key or a ListenBrainz user token. Your ListenBrainz account must have listens and its weekly statistics must be available.
 
@@ -36,9 +36,9 @@ docker compose up -d --build
 
 Each time the daemon starts, it posts a short online notice to `TG_CHAT_ID`. While running, it responds to `/trackstats` with the latest 10 ListenBrainz listens, including track and artist links, duration, local listen time, and a YouTube Music search link. In groups, use `/trackstats@TrackDR0Pbot` or mention the bot before the command (`@TrackDR0Pbot /trackstats`); a bare command may be hidden by Telegram's group privacy mode. Adding the command in BotFather only adds it to Telegram's command menu—it does not change message delivery. This uses Telegram long polling, so don't configure a webhook or run another `getUpdates` consumer with the same bot token.
 
-By default, the bot sends the top 5 tracks every Sunday at 10:00 in `Europe/Rome`. The report uses heart emojis to visualize play counts and tries to attach cover art for the top track from the Cover Art Archive; if art is unavailable, it still sends the text report. Set `LIMIT`, `TZ`, `SCHEDULE_WEEKDAY` (0=Monday through 6=Sunday), `SCHEDULE_HOUR`, and `SCHEDULE_MINUTE` in `compose.yaml` to change those defaults.
+Every day at 20:30 in `Europe/Rome`, the bot posts the track with the most ListenBrainz listens from that day's midnight through 20:30. The post includes the ListenBrainz track and artist pages when available, YouTube Music, and Spotify using the configured short link `https://bit.ly/4B8fTJy`; it attaches the album cover when ListenBrainz provides a release ID and Cover Art Archive has artwork. If no listens exist, no daily post is sent. The existing weekly top-5 report remains scheduled for Sundays at 10:00. Set `DAILY_SCHEDULE_HOUR`, `DAILY_SCHEDULE_MINUTE`, `LIMIT`, `TZ`, `SCHEDULE_WEEKDAY` (0=Monday through 6=Sunday), `SCHEDULE_HOUR`, and `SCHEDULE_MINUTE` in `compose.yaml` to change the defaults.
 
-The bot stores ranking history in `last_week.json` and scheduler state in `last_run.txt` under `/data`. When updating an existing Compose deployment, first stop and remove its old containers, then copy either or both state files into `/srv/appdata/listenbrainz-weekly/data` to preserve rank movements and avoid a duplicate scheduled send:
+The bot stores ranking history in `last_week.json` and scheduler state in `last_run.txt` and `last_daily_run.txt` under `/data`. When updating an existing Compose deployment, first stop and remove its old containers, then copy either or both weekly state files into `/srv/appdata/listenbrainz-weekly/data` to preserve rank movements and avoid a duplicate scheduled send:
 
 ```sh
 git pull
@@ -63,5 +63,7 @@ Other useful options:
 ```sh
 python3 bot.py --test       # send to TG_TEST_CHAT_ID without saving ranking history
 python3 bot.py --fake --dry-run  # preview using sample tracks without an API request
-python3 bot.py --daemon     # run the weekly scheduler
+python3 bot.py --daily --dry-run # preview today's most-listened track and platform links
+python3 bot.py --daily --test    # send today's recap to TG_TEST_CHAT_ID
+python3 bot.py --daemon     # run daily and weekly schedules
 ```

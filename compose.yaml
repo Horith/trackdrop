@@ -13,6 +13,8 @@ services:
       SCHEDULE_WEEKDAY: "6"   # 0=lunedi ... 6=domenica
       SCHEDULE_HOUR: "10"
       SCHEDULE_MINUTE: "0"
+      DAILY_SCHEDULE_HOUR: "20"
+      DAILY_SCHEDULE_MINUTE: "30"
       LISTENBRAINZ_USER: ${LISTENBRAINZ_USER:?Set LISTENBRAINZ_USER in .env}
       TG_BOT_TOKEN: ${TG_BOT_TOKEN}
       TG_CHAT_ID: ${TG_CHAT_ID}
